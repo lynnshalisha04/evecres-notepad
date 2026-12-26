@@ -1,3 +1,4 @@
+html
 <!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
@@ -847,16 +848,13 @@
       const statusDot = document.getElementById('sync-status-dot');
 
       try {
-        //Paste FIREBASE HERE
-        const firebaseConfig = {
-      apiKey: "AIzaSyB19tWcIMQ9AelzzRYBSqnQ7WJDbT9o_bw",
-      authDomain: "evecres-notebook.firebaseapp.com",
-      projectId: "evecres-notebook",
-      storageBucket: "evecres-notebook.firebasestorage.app",
-      messagingSenderId: "374618629003",
-      appId: "1:374618629003:web:98e66e6ebb651a308e458e",
-      measurementId: "G-J6YX4T8WYM"
-    };
+        if (typeof __firebase_config === 'undefined' || !__firebase_config) {
+          statusText.textContent = 'Offline Session Mode (Export JSON to back up)';
+          statusDot.className = 'w-2.5 h-2.5 rounded-full bg-gold';
+          return;
+        }
+
+        const firebaseConfig = JSON.parse(__firebase_config);
         const app = initializeApp(firebaseConfig);
         const auth = getAuth(app);
         db = getFirestore(app);
@@ -1207,4 +1205,681 @@
 
       // Populate folder dropdown
       const sel = document.getElementById('editor-folder-select');
-      se
+      sel.innerHTML = state.folders.map(f => `<option value="${f.id}" ${f.id === note.folderId ? 'selected' : ''}>${escapeHtml(f.name)}</option>`).join('');
+
+      document.getElementById('editor-title').value = note.title || '';
+      document.getElementById('editor-body').value = note.body || '';
+      document.getElementById('editor-meta-date').textContent = `Updated ${formatShortDate(note.updatedAt)}`;
+      document.getElementById('editor-save-status').textContent = 'Saved';
+
+      // Image
+      const imgWrap = document.getElementById('editor-image-wrap');
+      const imgPrev = document.getElementById('editor-image-preview');
+      if (note.image) {
+        imgPrev.src = note.image;
+        imgWrap.classList.remove('hidden');
+      } else {
+        imgWrap.classList.add('hidden');
+      }
+
+      // Trash bar
+      document.getElementById('editor-trash-bar').classList.toggle('hidden', !note.deletedAt);
+
+      applyEditorModeUI(note);
+      updateWordCount();
+      document.getElementById('view-editor').classList.remove('hidden');
+    }
+
+    function applyEditorModeUI(note) {
+      const bodyEl = document.getElementById('editor-body');
+      const checkWrap = document.getElementById('editor-checklist-wrap');
+
+      document.querySelectorAll('.mode-btn').forEach(btn => {
+        const active = btn.dataset.noteMode === note.mode;
+        btn.className = `mode-btn px-2.5 py-1 rounded-lg text-[11px] font-medium transition ${active ? 'bg-gold text-obsidian' : 'bg-card text-muted hover:text-ivory'}`;
+      });
+
+      if (note.mode === 'checklist') {
+        bodyEl.classList.add('hidden');
+        checkWrap.classList.remove('hidden');
+        renderEditorChecklist(note);
+      } else {
+        bodyEl.classList.remove('hidden');
+        checkWrap.classList.add('hidden');
+        bodyEl.classList.toggle('font-serif', note.mode === 'novel');
+        bodyEl.classList.toggle('text-[16px]', note.mode === 'novel');
+      }
+    }
+
+    function renderEditorChecklist(note) {
+      const list = document.getElementById('editor-checklist-items');
+      list.innerHTML = (note.checklist || []).map(item => `
+        <div class="flex items-center gap-2.5 bg-surface border border-borderSubtle rounded-xl px-3 py-2.5">
+          <button data-ed-check="${item.id}" class="w-4 h-4 rounded border ${item.done ? 'bg-gold border-gold text-obsidian' : 'border-muted'} flex items-center justify-center shrink-0">
+            ${item.done ? '<svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>' : ''}
+          </button>
+          <input data-ed-text="${item.id}" type="text" value="${escapeHtml(item.text)}"
+            class="flex-1 bg-transparent text-sm ${item.done ? 'line-through text-muted' : 'text-ivory'} focus:outline-none" />
+          <button data-ed-del="${item.id}" class="text-muted hover:text-red-400 p-1">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+          </button>
+        </div>
+      `).join('');
+    }
+
+    function updateWordCount() {
+      const note = state.notes.find(n => n.id === editingNoteId);
+      if (!note) return;
+      const text = note.mode === 'checklist'
+        ? (note.checklist || []).map(c => c.text).join(' ')
+        : document.getElementById('editor-body').value;
+      const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+      const chars = text.length;
+      document.getElementById('editor-word-count').textContent = `${words} words · ${chars} chars`;
+    }
+
+    function scheduleAutoSave() {
+      const status = document.getElementById('editor-save-status');
+      status.textContent = 'Saving...';
+      updateWordCount();
+      clearTimeout(saveDebounceTimer);
+      saveDebounceTimer = setTimeout(() => {
+        commitEditorChanges();
+        status.textContent = 'Saved';
+      }, 2000);
+    }
+
+    function commitEditorChanges() {
+      const note = state.notes.find(n => n.id === editingNoteId);
+      if (!note) return;
+      note.title = document.getElementById('editor-title').value.trim();
+      note.body = document.getElementById('editor-body').value;
+      note.folderId = document.getElementById('editor-folder-select').value;
+      note.updatedAt = Date.now();
+      persistState();
+      renderNotes();
+      renderFolders();
+    }
+
+    // ==================== PIN MODAL LOGIC ====================
+    function openPinModal(mode, onSuccess) {
+      pinMode = mode;
+      pinCallback = onSuccess;
+      pinBuffer = '';
+      document.getElementById('pin-error').classList.add('hidden');
+      document.getElementById('pin-modal-title').textContent = mode === 'set' ? 'Set 4-Digit Vault PIN' : 'Enter Vault PIN';
+      document.getElementById('pin-modal-sub').textContent = mode === 'set'
+        ? 'Choose a 4-digit PIN to protect your Locked folder.'
+        : 'Enter your 4-digit PIN to access Locked notes.';
+      updatePinDots();
+      document.getElementById('modal-pin').classList.remove('hidden');
+    }
+
+    function updatePinDots() {
+      const dots = document.querySelectorAll('#pin-dots span');
+      dots.forEach((d, idx) => {
+        d.className = `w-3.5 h-3.5 rounded-full border transition ${idx < pinBuffer.length ? 'bg-gold border-gold scale-110' : 'border-gold/60'}`;
+      });
+    }
+
+    function handlePinDigit(digit) {
+      if (pinBuffer.length >= 4) return;
+      pinBuffer += digit;
+      updatePinDots();
+
+      if (pinBuffer.length === 4) {
+        if (pinMode === 'set') {
+          state.settings.pin = pinBuffer;
+          persistState();
+          document.getElementById('modal-pin').classList.add('hidden');
+          renderAll();
+          showToast('Vault PIN saved');
+          if (pinCallback) pinCallback();
+        } else {
+          if (pinBuffer === state.settings.pin) {
+            document.getElementById('modal-pin').classList.add('hidden');
+            if (pinCallback) pinCallback();
+          } else {
+            document.getElementById('pin-error').classList.remove('hidden');
+            pinBuffer = '';
+            setTimeout(updatePinDots, 300);
+          }
+        }
+      }
+    }
+
+    // ==================== EVENT LISTENERS ====================
+    // Bottom Navigation
+    document.getElementById('nav-notes').addEventListener('click', () => {
+      activeTab = 'notes';
+      document.getElementById('tab-notes').classList.remove('hidden');
+      document.getElementById('tab-todos').classList.add('hidden');
+      document.getElementById('nav-notes').className = 'flex flex-col items-center gap-1 text-gold transition';
+      document.getElementById('nav-todos').className = 'flex flex-col items-center gap-1 text-muted hover:text-ivory transition';
+      renderHeader();
+    });
+
+    document.getElementById('nav-todos').addEventListener('click', () => {
+      activeTab = 'todos';
+      document.getElementById('tab-notes').classList.add('hidden');
+      document.getElementById('tab-todos').classList.remove('hidden');
+      document.getElementById('nav-todos').className = 'flex flex-col items-center gap-1 text-gold transition';
+      document.getElementById('nav-notes').className = 'flex flex-col items-center gap-1 text-muted hover:text-ivory transition';
+      renderHeader();
+      renderTodos();
+    });
+
+    // Layout Toggle
+    document.getElementById('btn-toggle-layout').addEventListener('click', () => {
+      state.settings.layout = state.settings.layout === 'grid' ? 'list' : 'grid';
+      persistState();
+      renderNotes();
+    });
+
+    // Search
+    const searchInput = document.getElementById('search-input');
+    const clearSearchBtn = document.getElementById('btn-clear-search');
+    searchInput.addEventListener('input', (e) => {
+      searchQuery = e.target.value;
+      clearSearchBtn.classList.toggle('hidden', !searchQuery);
+      renderNotes();
+    });
+    clearSearchBtn.addEventListener('click', () => {
+      searchQuery = '';
+      searchInput.value = '';
+      clearSearchBtn.classList.add('hidden');
+      renderNotes();
+    });
+
+    // Workspace Filter Pills
+    document.getElementById('workspace-pills').addEventListener('click', (e) => {
+      const btn = e.target.closest('.filter-pill');
+      if (!btn) return;
+      activeWorkspaceFilter = btn.dataset.filter;
+      document.querySelectorAll('.filter-pill').forEach(p => {
+        const active = p.dataset.filter === activeWorkspaceFilter;
+        p.className = `filter-pill px-3 py-1 rounded-full text-xs font-medium transition whitespace-nowrap ${active ? 'bg-gold text-obsidian' : 'bg-surface text-muted hover:text-ivory border border-borderSubtle'}`;
+      });
+      renderNotes();
+    });
+
+    // Notes Card Click & Inline Checklist Toggle
+    document.getElementById('notes-container').addEventListener('click', (e) => {
+      const checkBtn = e.target.closest('[data-card-check]');
+      if (checkBtn) {
+        e.stopPropagation();
+        const [noteId, itemId] = checkBtn.dataset.cardCheck.split('|');
+        const note = state.notes.find(n => n.id === noteId);
+        if (note) {
+          const item = note.checklist.find(c => c.id === itemId);
+          if (item) {
+            item.done = !item.done;
+            note.updatedAt = Date.now();
+            persistState();
+            renderNotes();
+          }
+        }
+        return;
+      }
+      const card = e.target.closest('[data-open-note]');
+      if (card) openEditor(card.dataset.openNote);
+    });
+
+    // FAB Create New
+    document.getElementById('btn-fab').addEventListener('click', () => {
+      if (activeTab === 'todos') {
+        document.getElementById('todo-input').focus();
+        return;
+      }
+      const targetFolder = (activeFolderId === 'ALL' || activeFolderId === 'TRASH') ? 'f_notes' : activeFolderId;
+      const newNote = {
+        id: 'n_' + Date.now(),
+        folderId: targetFolder,
+        title: '',
+        body: '',
+        mode: targetFolder === 'f_novel' ? 'novel' : 'standard',
+        checklist: [],
+        skin: 'skin-default',
+        image: '',
+        updatedAt: Date.now(),
+        deletedAt: null,
+      };
+      state.notes.unshift(newNote);
+      persistState();
+      renderNotes();
+      renderFolders();
+      openEditor(newNote.id);
+    });
+
+    // Folders Screen Open/Close
+    document.getElementById('btn-open-folders').addEventListener('click', () => {
+      if (activeTab !== 'notes') return;
+      renderFolders();
+      document.getElementById('view-folders').classList.remove('hidden');
+    });
+    document.getElementById('btn-close-folders').addEventListener('click', () => {
+      document.getElementById('view-folders').classList.add('hidden');
+    });
+
+    // Folder Selection (with PIN check for Locked)
+    document.getElementById('view-folders').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-folder-select]');
+      if (!btn) return;
+      const fid = btn.dataset.folderSelect;
+      const folder = state.folders.find(f => f.id === fid);
+
+      if (folder && folder.isLocked) {
+        const proceed = () => {
+          activeFolderId = fid;
+          document.getElementById('view-folders').classList.add('hidden');
+          renderHeader();
+          renderNotes();
+        };
+        if (!state.settings.pin) {
+          openPinModal('set', proceed);
+        } else {
+          openPinModal('unlock', proceed);
+        }
+        return;
+      }
+
+      activeFolderId = fid;
+      document.getElementById('view-folders').classList.add('hidden');
+      renderHeader();
+      renderNotes();
+    });
+
+    // New Folder Modal
+    document.getElementById('btn-open-new-folder').addEventListener('click', () => {
+      document.getElementById('nf-name-input').value = '';
+      nfTab = 'solid';
+      nfSelectedSwatch = COVER_SWATCHES.solid[0];
+      renderNewFolderSwatches();
+      document.getElementById('modal-new-folder').classList.remove('hidden');
+    });
+    document.getElementById('btn-cancel-new-folder').addEventListener('click', () => {
+      document.getElementById('modal-new-folder').classList.add('hidden');
+    });
+    document.getElementById('nf-name-input').addEventListener('input', renderNewFolderSwatches);
+
+    document.querySelectorAll('.nf-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        nfTab = tab.dataset.coverTab;
+        document.querySelectorAll('.nf-tab').forEach(t => {
+          const active = t.dataset.coverTab === nfTab;
+          t.className = `nf-tab pb-2.5 text-xs font-medium whitespace-nowrap transition border-b-2 ${active ? 'text-ivory border-gold' : 'text-muted border-transparent hover:text-ivory'}`;
+        });
+        nfSelectedSwatch = COVER_SWATCHES[nfTab][0];
+        renderNewFolderSwatches();
+      });
+    });
+
+    document.getElementById('nf-swatches').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-swatch-id]');
+      if (!btn) return;
+      const sw = COVER_SWATCHES[nfTab].find(x => x.id === btn.dataset.swatchId);
+      if (sw) {
+        nfSelectedSwatch = sw;
+        renderNewFolderSwatches();
+      }
+    });
+
+    document.getElementById('btn-save-new-folder').addEventListener('click', () => {
+      const name = document.getElementById('nf-name-input').value.trim() || 'Unnamed Folder';
+      const newFolder = {
+        id: 'f_' + Date.now(),
+        name,
+        coverBg: nfSelectedSwatch.bg,
+        coverText: nfSelectedSwatch.text,
+        label: name.toUpperCase().slice(0, 10),
+        isLocked: false,
+      };
+      // Insert before Locked folder
+      const lockedIdx = state.folders.findIndex(f => f.isLocked);
+      if (lockedIdx >= 0) state.folders.splice(lockedIdx, 0, newFolder);
+      else state.folders.push(newFolder);
+
+      persistState();
+      renderFolders();
+      document.getElementById('modal-new-folder').classList.add('hidden');
+      showToast(`Created "${name}"`);
+    });
+
+    // Editor Controls
+    document.getElementById('btn-editor-back').addEventListener('click', () => {
+      clearTimeout(saveDebounceTimer);
+      commitEditorChanges();
+      document.getElementById('view-editor').classList.add('hidden');
+      editingNoteId = null;
+    });
+    document.getElementById('editor-title').addEventListener('input', scheduleAutoSave);
+    document.getElementById('editor-body').addEventListener('input', scheduleAutoSave);
+    document.getElementById('editor-folder-select').addEventListener('change', commitEditorChanges);
+
+    // Editor Mode Switch
+    document.querySelectorAll('.mode-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const note = state.notes.find(n => n.id === editingNoteId);
+        if (!note) return;
+        note.mode = btn.dataset.noteMode;
+        if (note.mode === 'checklist' && (!note.checklist || note.checklist.length === 0)) {
+          note.checklist = [{ id: 'c_' + Date.now(), text: '', done: false }];
+        }
+        applyEditorModeUI(note);
+        commitEditorChanges();
+      });
+    });
+
+    // Editor Skin Dots
+    document.querySelectorAll('.skin-dot').forEach(dot => {
+      dot.addEventListener('click', () => {
+        const note = state.notes.find(n => n.id === editingNoteId);
+        if (!note) return;
+        note.skin = dot.dataset.skin;
+        commitEditorChanges();
+        showToast('Card skin updated');
+      });
+    });
+
+    // Editor Checklist Actions
+    document.getElementById('btn-add-checklist-item').addEventListener('click', () => {
+      const note = state.notes.find(n => n.id === editingNoteId);
+      const input = document.getElementById('new-checklist-item');
+      if (!note || !input.value.trim()) return;
+      note.checklist.push({ id: 'c_' + Date.now(), text: input.value.trim(), done: false });
+      input.value = '';
+      renderEditorChecklist(note);
+      commitEditorChanges();
+    });
+
+    document.getElementById('editor-checklist-items').addEventListener('click', (e) => {
+      const note = state.notes.find(n => n.id === editingNoteId);
+      if (!note) return;
+      const checkBtn = e.target.closest('[data-ed-check]');
+      if (checkBtn) {
+        const item = note.checklist.find(c => c.id === checkBtn.dataset.edCheck);
+        if (item) { item.done = !item.done; renderEditorChecklist(note); commitEditorChanges(); }
+      }
+      const delBtn = e.target.closest('[data-ed-del]');
+      if (delBtn) {
+        note.checklist = note.checklist.filter(c => c.id !== delBtn.dataset.edDel);
+        renderEditorChecklist(note);
+        commitEditorChanges();
+      }
+    });
+
+    document.getElementById('editor-checklist-items').addEventListener('input', (e) => {
+      const input = e.target.closest('[data-ed-text]');
+      if (!input) return;
+      const note = state.notes.find(n => n.id === editingNoteId);
+      const item = note?.checklist.find(c => c.id === input.dataset.edText);
+      if (item) { item.text = input.value; scheduleAutoSave(); }
+    });
+
+    // Image Attachment (compressed via canvas)
+    document.getElementById('editor-image-input').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      const note = state.notes.find(n => n.id === editingNoteId);
+      if (!file || !note) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const maxW = 640;
+          const scale = Math.min(1, maxW / img.width);
+          canvas.width = img.width * scale;
+          canvas.height = img.height * scale;
+          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+          note.image = canvas.toDataURL('image/jpeg', 0.72);
+          document.getElementById('editor-image-preview').src = note.image;
+          document.getElementById('editor-image-wrap').classList.remove('hidden');
+          commitEditorChanges();
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+
+    document.getElementById('btn-remove-image').addEventListener('click', () => {
+      const note = state.notes.find(n => n.id === editingNoteId);
+      if (!note) return;
+      note.image = '';
+      document.getElementById('editor-image-wrap').classList.add('hidden');
+      commitEditorChanges();
+    });
+
+    // Lock Toggle in Editor
+    document.getElementById('btn-editor-lock').addEventListener('click', () => {
+      const note = state.notes.find(n => n.id === editingNoteId);
+      if (!note) return;
+      const lockedFolder = state.folders.find(f => f.isLocked);
+      if (!lockedFolder) return;
+      if (note.folderId === lockedFolder.id) {
+        note.folderId = 'f_notes';
+        showToast('Moved out of Locked vault');
+      } else {
+        note.folderId = lockedFolder.id;
+        showToast('Moved to Locked vault');
+      }
+      document.getElementById('editor-folder-select').value = note.folderId;
+      commitEditorChanges();
+    });
+
+    // Delete / Restore Note
+    document.getElementById('btn-editor-delete').addEventListener('click', () => {
+      const note = state.notes.find(n => n.id === editingNoteId);
+      if (!note) return;
+      note.deletedAt = Date.now();
+      lastDeletedNoteId = note.id;
+      persistState();
+      document.getElementById('view-editor').classList.add('hidden');
+      editingNoteId = null;
+      renderAll();
+      showToast('Moved to Recently Deleted', () => {
+        const n = state.notes.find(x => x.id === lastDeletedNoteId);
+        if (n) { n.deletedAt = null; persistState(); renderAll(); }
+      });
+    });
+
+    document.getElementById('btn-restore-note').addEventListener('click', () => {
+      const note = state.notes.find(n => n.id === editingNoteId);
+      if (!note) return;
+      note.deletedAt = null;
+      persistState();
+      document.getElementById('view-editor').classList.add('hidden');
+      renderAll();
+      showToast('Note restored');
+    });
+
+    document.getElementById('btn-perm-delete-note').addEventListener('click', () => {
+      state.notes = state.notes.filter(n => n.id !== editingNoteId);
+      persistState();
+      document.getElementById('view-editor').classList.add('hidden');
+      renderAll();
+      showToast('Deleted permanently');
+    });
+
+    document.getElementById('btn-empty-trash').addEventListener('click', () => {
+      state.notes = state.notes.filter(n => !n.deletedAt);
+      persistState();
+      renderAll();
+      showToast('Recently Deleted emptied');
+    });
+
+    // Reader Mode
+    document.getElementById('btn-editor-reader').addEventListener('click', () => {
+      const note = state.notes.find(n => n.id === editingNoteId);
+      if (!note) return;
+      commitEditorChanges();
+      document.getElementById('reader-title').textContent = note.title || 'Untitled';
+      const contentEl = document.getElementById('reader-content');
+      contentEl.textContent = note.mode === 'checklist'
+        ? note.checklist.map(c => `${c.done ? '☑' : '☐'} ${c.text}`).join('\n')
+        : note.body;
+      contentEl.classList.toggle('drop-cap', note.mode === 'novel');
+      contentEl.style.fontSize = `${readerFontSize}px`;
+      document.getElementById('modal-reader').classList.remove('hidden');
+    });
+
+    document.getElementById('btn-close-reader').addEventListener('click', () => {
+      document.getElementById('modal-reader').classList.add('hidden');
+    });
+
+    document.querySelectorAll('[data-reader-theme]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const modal = document.getElementById('modal-reader');
+        const t = btn.dataset.readerTheme;
+        if (t === 'dark') { modal.style.background = '#0E0E0E'; modal.style.color = '#F3F1EC'; }
+        if (t === 'sepia') { modal.style.background = '#F4ECD8'; modal.style.color = '#3B2F23'; }
+        if (t === 'ivory') { modal.style.background = '#FFFFFF'; modal.style.color = '#1A1A1A'; }
+      });
+    });
+
+    document.getElementById('btn-reader-inc').addEventListener('click', () => {
+      readerFontSize = Math.min(24, readerFontSize + 2);
+      document.getElementById('reader-content').style.fontSize = `${readerFontSize}px`;
+    });
+    document.getElementById('btn-reader-dec').addEventListener('click', () => {
+      readerFontSize = Math.max(13, readerFontSize - 2);
+      document.getElementById('reader-content').style.fontSize = `${readerFontSize}px`;
+    });
+
+    // Export Modal (.txt & Print PDF)
+    document.getElementById('btn-editor-export').addEventListener('click', () => {
+      commitEditorChanges();
+      document.getElementById('modal-export').classList.remove('hidden');
+    });
+    document.getElementById('btn-close-export').addEventListener('click', () => {
+      document.getElementById('modal-export').classList.add('hidden');
+    });
+    document.getElementById('btn-export-txt').addEventListener('click', () => {
+      const note = state.notes.find(n => n.id === editingNoteId);
+      if (!note) return;
+      const body = note.mode === 'checklist'
+        ? note.checklist.map(c => `[${c.done ? 'x' : ' '}] ${c.text}`).join('\n')
+        : note.body;
+      const blob = new Blob([`${note.title}\n\n${body}`], { type: 'text/plain' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${(note.title || 'evecres-note').replace(/[^a-z0-9]/gi, '_')}.txt`;
+      a.click();
+      document.getElementById('modal-export').classList.add('hidden');
+      showToast('Downloaded .txt');
+    });
+    document.getElementById('btn-export-pdf').addEventListener('click', () => {
+      const note = state.notes.find(n => n.id === editingNoteId);
+      if (!note) return;
+      document.getElementById('print-title').textContent = note.title || 'Untitled';
+      document.getElementById('print-meta').textContent = `EveCres Notepad · ${formatShortDate(note.updatedAt)}`;
+      document.getElementById('print-body').textContent = note.mode === 'checklist'
+        ? note.checklist.map(c => `${c.done ? '☑' : '☐'} ${c.text}`).join('\n')
+        : note.body;
+      document.getElementById('modal-export').classList.add('hidden');
+      window.print();
+    });
+
+    // To-do Tab Events
+    document.getElementById('todo-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = document.getElementById('todo-input');
+      const due = document.getElementById('todo-due').value;
+      if (!input.value.trim()) return;
+      state.todos.unshift({ id: 't_' + Date.now(), text: input.value.trim(), due, priority: false, done: false });
+      input.value = '';
+      document.getElementById('todo-due').value = '';
+      persistState();
+      renderTodos();
+    });
+
+    document.getElementById('tab-todos').addEventListener('click', (e) => {
+      const toggle = e.target.closest('[data-todo-toggle]');
+      if (toggle) {
+        const t = state.todos.find(x => x.id === toggle.dataset.todoToggle);
+        if (t) { t.done = !t.done; persistState(); renderTodos(); }
+      }
+      const star = e.target.closest('[data-todo-star]');
+      if (star) {
+        const t = state.todos.find(x => x.id === star.dataset.todoStar);
+        if (t) { t.priority = !t.priority; persistState(); renderTodos(); }
+      }
+      const del = e.target.closest('[data-todo-del]');
+      if (del) {
+        state.todos = state.todos.filter(x => x.id !== del.dataset.todoDel);
+        persistState();
+        renderTodos();
+      }
+    });
+
+    document.getElementById('btn-clear-completed').addEventListener('click', () => {
+      state.todos = state.todos.filter(t => !t.done);
+      persistState();
+      renderTodos();
+    });
+
+    // PIN Keypad Events
+    document.querySelectorAll('.pin-key').forEach(k => {
+      k.addEventListener('click', () => handlePinDigit(k.dataset.pinKey));
+    });
+    document.getElementById('btn-pin-back').addEventListener('click', () => {
+      pinBuffer = pinBuffer.slice(0, -1);
+      updatePinDots();
+    });
+    document.getElementById('btn-pin-cancel').addEventListener('click', () => {
+      document.getElementById('modal-pin').classList.add('hidden');
+    });
+
+    // Settings Modal Events
+    document.getElementById('btn-open-settings').addEventListener('click', () => {
+      document.getElementById('modal-settings').classList.remove('hidden');
+    });
+    document.getElementById('btn-close-settings').addEventListener('click', () => {
+      document.getElementById('modal-settings').classList.add('hidden');
+    });
+    document.getElementById('btn-settings-layout').addEventListener('click', () => {
+      state.settings.layout = state.settings.layout === 'grid' ? 'list' : 'grid';
+      persistState();
+      renderNotes();
+    });
+    document.getElementById('btn-change-pin').addEventListener('click', () => {
+      document.getElementById('modal-settings').classList.add('hidden');
+      openPinModal('set');
+    });
+
+    // JSON Backup Export / Import
+    document.getElementById('btn-backup-export').addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `evecres-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      showToast('Backup exported');
+    });
+
+    document.getElementById('input-backup-import').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        try {
+          const parsed = JSON.parse(ev.target.result);
+          if (parsed.folders && parsed.notes) {
+            state = parsed;
+            persistState();
+            renderAll();
+            document.getElementById('modal-settings').classList.add('hidden');
+            showToast('Backup imported successfully');
+          }
+        } catch {
+          showToast('Invalid JSON backup file');
+        }
+      };
+      reader.readAsText(file);
+    });
+
+    // ==================== BOOTSTRAP ====================
+    renderAll();
+    initCloudSync();
+  </script>
+</body>
+</html>
